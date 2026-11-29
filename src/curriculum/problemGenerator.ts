@@ -105,12 +105,14 @@ function generateHopLineProblem(
   }
 
   if (month === 3) {
-    // Double-digit addition without regrouping (e.g., 12 + 13 = 25)
+    // Double-digit addition without regrouping (e.g., 12 + 13 = 25, strictly within 20-35)
     const startTens = randInt(rng, 1, 2) * 10;
-    const startOnes = randInt(rng, 1, 5);
+    const maxStartOnes = startTens === 20 ? 4 : 5;
+    const startOnes = randInt(rng, 1, maxStartOnes);
     const startValue = startTens + startOnes;
     const addTens = 10;
-    const addOnes = randInt(rng, 1, 9 - startOnes);
+    const maxAddOnes = Math.min(9 - startOnes, 35 - startValue - addTens);
+    const addOnes = randInt(rng, 1, Math.max(1, maxAddOnes));
     const deltaValue = addTens + addOnes;
     const targetValue = startValue + deltaValue;
     return {

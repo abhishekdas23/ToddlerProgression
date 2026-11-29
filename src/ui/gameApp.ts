@@ -77,6 +77,7 @@ export class DinoGameApp {
   private seesawEvaluateCooldown = 0;
   private draggingWeightValue: number | null = null;
   private dragGhostEl: HTMLElement | null = null;
+  private pendingRenderUI = false;
 
   // Sandbox state
   private sandbox = new SandboxPhysicsWorld();
@@ -187,6 +188,12 @@ export class DinoGameApp {
     this.hopJump = null;
     this.raptorMood = 'happy';
     this.particles.particles = [];
+    this.draggingWeightValue = null;
+    this.pendingRenderUI = false;
+    if (this.dragGhostEl) {
+      this.dragGhostEl.remove();
+      this.dragGhostEl = null;
+    }
 
     if (nextWorld === 'hop-line' || nextWorld === 'volcano-seesaw') {
       this.startNewRound(nextWorld);
@@ -768,6 +775,12 @@ export class DinoGameApp {
   // ==================== ZERO-WORD TODDLER UI LAYER ====================
 
   private renderUI(): void {
+    // Avoid tearing down interactive buttons mid-drag; flush immediately when gesture ends
+    if (this.draggingWeightValue !== null) {
+      this.pendingRenderUI = true;
+      return;
+    }
+    this.pendingRenderUI = false;
     this.uiLayer.innerHTML = '';
 
     // 1. Top Navigation Bar (strictly top-anchored, away from bottom 64px palm dead zone)
@@ -979,64 +992,73 @@ export class DinoGameApp {
   /**
    * Dual-input toddler interaction:
    * Supports BOTH quick single-tap to place AND magnetic drag-and-drop onto the seesaw tray.
+   * Uses window-level move/up tracking so dragging outside the button or across re-renders never drops.
    */
   private wireDualInputWeight(btn: HTMLButtonElement, value: number): void {
-    let startX = 0;
-    let startY = 0;
-    let dragged = false;
-
     btn.addEventListener('pointerdown', (e) => {
       e.preventDefault();
-      try { btn.setPointerCapture(e.pointerId); } catch { /* synthetic test pointer */ }
-      startX = e.clientX;
-      startY = e.clientY;
-      dragged = false;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      let dragged = false;
       this.draggingWeightValue = value;
-    });
 
-    btn.addEventListener('pointermove', (e) => {
-      if (this.draggingWeightValue !== value) return;
-      if (Math.hypot(e.clientX - startX, e.clientY - startY) > 14) {
-        dragged = true;
-        if (!this.dragGhostEl) {
-          this.dragGhostEl = document.createElement('div');
-          this.dragGhostEl.className = 'drag-ghost';
-          this.dragGhostEl.textContent = `+${value}`;
-          document.body.appendChild(this.dragGhostEl);
+      const onMove = (ev: PointerEvent) => {
+        if (this.draggingWeightValue !== value) return;
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 14) {
+          dragged = true;
+          if (!this.dragGhostEl) {
+            this.dragGhostEl = document.createElement('div');
+            this.dragGhostEl.className = 'drag-ghost';
+            this.dragGhostEl.textContent = `+${value}`;
+            document.body.appendChild(this.dragGhostEl);
+          }
+          this.dragGhostEl.style.left = `${ev.clientX}px`;
+          this.dragGhostEl.style.top = `${ev.clientY}px`;
         }
-        this.dragGhostEl.style.left = `${e.clientX}px`;
-        this.dragGhostEl.style.top = `${e.clientY}px`;
-      }
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onEnd);
+        window.removeEventListener('pointercancel', onEnd);
+      };
+
+      const onEnd = (ev: PointerEvent) => {
+        cleanup();
+        if (this.draggingWeightValue !== value) return;
+        this.draggingWeightValue = null;
+        if (this.dragGhostEl) {
+          this.dragGhostEl.remove();
+          this.dragGhostEl = null;
+        }
+
+        const shouldFlushUI = this.pendingRenderUI;
+        this.pendingRenderUI = false;
+
+        if (!dragged) {
+          // Quick tap-to-place
+          this.addSeesawWeight(value);
+          return;
+        }
+
+        // Magnetic drop onto right half of screen / seesaw tray
+        const tray = this.getSeesawRightTrayRect();
+        const nearTray =
+          ev.clientX >= tray.x - 90 &&
+          ev.clientX <= tray.x + tray.width + 90 &&
+          ev.clientY >= tray.y - 90 &&
+          ev.clientY <= tray.y + tray.height + 90;
+        if (nearTray || ev.clientY < window.innerHeight - 110) {
+          this.addSeesawWeight(value);
+        } else if (shouldFlushUI) {
+          this.renderUI();
+        }
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onEnd);
+      window.addEventListener('pointercancel', onEnd);
     });
-
-    const finish = (e: PointerEvent) => {
-      if (this.draggingWeightValue !== value) return;
-      this.draggingWeightValue = null;
-      if (this.dragGhostEl) {
-        this.dragGhostEl.remove();
-        this.dragGhostEl = null;
-      }
-
-      if (!dragged) {
-        // Quick tap-to-place
-        this.addSeesawWeight(value);
-        return;
-      }
-
-      // Magnetic drop onto right half of screen / seesaw tray
-      const tray = this.getSeesawRightTrayRect();
-      const nearTray =
-        e.clientX >= tray.x - 90 &&
-        e.clientX <= tray.x + tray.width + 90 &&
-        e.clientY >= tray.y - 90 &&
-        e.clientY <= tray.y + tray.height + 90;
-      if (nearTray || e.clientY < window.innerHeight - 110) {
-        this.addSeesawWeight(value);
-      }
-    };
-
-    btn.addEventListener('pointerup', finish);
-    btn.addEventListener('pointercancel', finish);
   }
 
   private renderSandboxUI(): void {

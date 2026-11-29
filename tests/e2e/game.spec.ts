@@ -79,10 +79,14 @@ test.describe('Dino Discovery Island - Full Functional & UI Verification Loop', 
     await page.waitForTimeout(150);
     await assertUIInvariants(page, 'Hop-Line Canyon');
 
-    // Trigger 2 overshoots/wrong direction hops to verify physicalized feedback + auto scaffold
+    // Trigger 2 wrong-direction hops to verify physicalized feedback + auto scaffold
     for (let miss = 0; miss < 2; miss++) {
       await page.getByTestId('hop-pad--1').click();
-      await page.waitForTimeout(550);
+      await page.waitForFunction(
+        () => window.__DINO_TEST_API__!.getTelemetry().phase !== 'SIMULATING_ACTION',
+        null,
+        { timeout: 5000 }
+      );
     }
     const afterMisses = await page.evaluate(() => window.__DINO_TEST_API__!.getTelemetry());
     expect(afterMisses.scaffoldLevel).toBeGreaterThanOrEqual(1);
@@ -94,7 +98,7 @@ test.describe('Dino Discovery Island - Full Functional & UI Verification Loop', 
       if (t.stars >= 1) break;
       const diff = (t.problem?.targetValue ?? 0) - t.hopCurrentValue;
       if (diff === 0) {
-        await page.waitForTimeout(250);
+        await page.waitForTimeout(200);
         guard++;
         continue;
       }
@@ -109,7 +113,11 @@ test.describe('Dino Discovery Island - Full Functional & UI Verification Loop', 
                 ? 'hop-pad-1'
                 : 'hop-pad--1';
       await page.getByTestId(padId).click();
-      await page.waitForTimeout(600);
+      await page.waitForFunction(
+        () => window.__DINO_TEST_API__!.getTelemetry().phase !== 'SIMULATING_ACTION',
+        null,
+        { timeout: 5000 }
+      );
       guard++;
     }
 
