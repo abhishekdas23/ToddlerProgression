@@ -1,0 +1,19 @@
+{
+  "name": "Dino Discovery Island",
+  "short_name": "Dino Island",
+  "description": "Playful dinosaur math (bridging 10 and beyond) & intuitive physics game for toddlers",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#6fd3ff",
+  "theme_color": "#2cb67d",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
