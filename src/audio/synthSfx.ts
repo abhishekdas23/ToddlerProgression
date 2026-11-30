@@ -3,9 +3,14 @@ const PENTATONIC_HZ = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1
 export class SynthSfx {
   private ctx: AudioContext | null = null;
   enabled = true;
+  muted = false;
+
+  setMuted(isMuted: boolean): void {
+    this.muted = isMuted;
+  }
 
   private ensureContext(): AudioContext | null {
-    if (!this.enabled || typeof window === 'undefined') return null;
+    if (!this.enabled || this.muted || typeof window === 'undefined') return null;
     if (!this.ctx) {
       const AudioCtx =
         window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -20,6 +25,26 @@ export class SynthSfx {
       void this.ctx.resume().catch(() => undefined);
     }
     return this.ctx;
+  }
+
+  playPop(countIndex = 0): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const freq = PENTATONIC_HZ[Math.abs(countIndex) % PENTATONIC_HZ.length];
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq * 0.82, now);
+    osc.frequency.exponentialRampToValueAtTime(freq * 1.15, now + 0.08);
+    osc.frequency.exponentialRampToValueAtTime(freq, now + 0.16);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(0.24, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.24);
   }
 
   playHop(stepIndex = 0): void {
@@ -98,20 +123,21 @@ export class SynthSfx {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+    // Warm cheerful marimba victory fanfare
+    const notes = [523.25, 659.25, 783.99, 1046.5, 783.99, 1046.5, 1318.51];
     notes.forEach((freq, idx) => {
-      const t = now + idx * 0.075;
+      const t = now + idx * 0.09;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(freq, t);
       gain.gain.setValueAtTime(0.001, t);
       gain.gain.exponentialRampToValueAtTime(0.24, t + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(t);
-      osc.stop(t + 0.34);
+      osc.stop(t + 0.36);
     });
   }
 }

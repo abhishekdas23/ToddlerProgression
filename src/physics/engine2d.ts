@@ -26,7 +26,7 @@ export interface JumpArcState {
 
 /**
  * Computes exact parabolic initial velocities (vx, vy) under gravity g
- * so a dinosaur leaps cleanly from (startX, startY) and lands at (endX, endY).
+ * so a dinosaur or flying orange leaps cleanly from (startX, startY) and lands at (endX, endY).
  */
 export function createParabolicJump(
   startX: number,
@@ -72,7 +72,6 @@ export function stepParabolicJump(jump: JumpArcState, dt: number = FIXED_DT): bo
   const t = jump.elapsed;
   jump.x = jump.startX + jump.vx * t;
   jump.y = jump.startY + jump.vy * t + 0.5 * jump.gravity * t * t;
-  // Subtle aerodynamic stretch near takeoff/landing
   const progress = t / jump.duration;
   const stretch = Math.sin(progress * Math.PI) * 0.12;
   jump.squashX = 1 - stretch * 0.6;
@@ -102,7 +101,7 @@ export function sampleParabolicArc(
 }
 
 /**
- * Rigid-body lever torque physics for Volcano Seesaw.
+ * Snappy rigid-body lever torque physics for Volcano Seesaw.
  * Negative angle = left side down (left heavier); positive angle = right side down (right heavier).
  */
 export class SeesawPhysics {
@@ -110,10 +109,10 @@ export class SeesawPhysics {
   angularVelocity = 0;
   leftMass = 10;
   rightMass = 0;
-  readonly maxAngle = 0.32; // ~18.3 degrees
-  private readonly gravityTorqueScale = 0.52;
-  private readonly springRestore = 2.8;
-  private readonly damping = 5.4;
+  readonly maxAngle = 0.32;
+  private readonly gravityTorqueScale = 0.65;
+  private readonly springRestore = 5.6;
+  private readonly damping = 7.2;
 
   setMasses(leftMass: number, rightMass: number): void {
     this.leftMass = Math.max(0, leftMass);
@@ -122,7 +121,7 @@ export class SeesawPhysics {
 
   applyDropImpulse(side: 'left' | 'right', mass: number): void {
     const dir = side === 'right' ? 1 : -1;
-    const impulse = Math.min(1.6, 0.25 + mass * 0.11);
+    const impulse = Math.min(1.4, 0.22 + mass * 0.09);
     this.angularVelocity += dir * impulse;
   }
 
@@ -138,7 +137,7 @@ export class SeesawPhysics {
     const netTorque = massDiff * this.gravityTorqueScale;
     const restoring = -this.angle * this.springRestore;
     const drag = -this.angularVelocity * this.damping;
-    const inertia = Math.max(1.2, 1.0 + (this.leftMass + this.rightMass) * 0.06);
+    const inertia = Math.max(1.1, 1.0 + (this.leftMass + this.rightMass) * 0.04);
 
     const alpha = (netTorque + restoring + drag) / inertia;
     this.angularVelocity += alpha * dt;
@@ -146,10 +145,10 @@ export class SeesawPhysics {
 
     if (this.angle > this.maxAngle) {
       this.angle = this.maxAngle;
-      if (this.angularVelocity > 0) this.angularVelocity *= -0.25;
+      if (this.angularVelocity > 0) this.angularVelocity *= -0.22;
     } else if (this.angle < -this.maxAngle) {
       this.angle = -this.maxAngle;
-      if (this.angularVelocity < 0) this.angularVelocity *= -0.25;
+      if (this.angularVelocity < 0) this.angularVelocity *= -0.22;
     }
   }
 
@@ -231,11 +230,11 @@ export class ParticleSystem {
         x,
         y,
         vx: Math.cos(angle) * mag,
-        vy: Math.sin(angle) * mag - 120,
-        size: 6 + Math.random() * 7,
+        vy: Math.sin(angle) * mag - 140,
+        size: 7 + Math.random() * 8,
         color: palette[i % palette.length],
         life: 0,
-        maxLife: 0.65 + Math.random() * 0.55,
+        maxLife: 0.8 + Math.random() * 0.7,
         shape: i % 3 === 0 ? 'star' : i % 2 === 0 ? 'circle' : 'rect',
       });
     }
@@ -246,7 +245,7 @@ export class ParticleSystem {
     for (const p of this.particles) {
       p.life += dt;
       if (p.life >= p.maxLife) continue;
-      p.vy += 680 * dt;
+      p.vy += 620 * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       if (p.y > floorY) {

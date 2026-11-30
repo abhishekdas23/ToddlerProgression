@@ -11,6 +11,7 @@ export function createDefaultProfile(): PlayerProfile {
     settings: {
       voiceEnabled: true,
       sfxEnabled: true,
+      muted: false,
       alwaysScaffold: false,
       activeMonth: 1,
     },
