@@ -597,7 +597,14 @@ export class DinoGameApp {
         leftCount === bagCount
           ? `Woohoo! ... You did it! ... Dino has ${bagCount} oranges, and ${leftCount} are left! Both sides have ${bagCount}!`
           : `Yay! ... Awesome job! ... Dino has ${bagCount} oranges, and ${leftCount} are left in the basket!`;
-      this.triggerCelebration('🎉 Way to Go! 🎉', subtitle, speech, layout.bag.x + layout.bag.w * 0.5, layout.bag.y + 80);
+      this.triggerCelebration(
+        'orange-picnic',
+        '🎉 Way to Go! 🎉',
+        subtitle,
+        speech,
+        layout.bag.x + layout.bag.w * 0.5,
+        layout.bag.y + 80
+      );
       return;
     }
 
@@ -727,6 +734,7 @@ export class DinoGameApp {
       this.raptorMood = 'celebrate';
       const sign = this.problem.operation === 'sub' ? '−' : '+';
       this.triggerCelebration(
+        'hop-line',
         '🎉 Roar-some! 🎉',
         `${this.problem.startValue} ${sign} ${this.problem.deltaValue} = ${this.hopCurrentValue}`,
         `Woohoo! ... Awesome jumping! ... You landed right on ${this.hopCurrentValue}!`,
@@ -845,6 +853,7 @@ export class DinoGameApp {
       this.fsm.transition('EVALUATING');
       const pivot = this.getSeesawPivot();
       this.triggerCelebration(
+        'volcano-seesaw',
         '🎉 Balanced! 🎉',
         `${target} = ${total}`,
         `Hooray! ... Perfectly balanced! ... Both sides make ${target}!`,

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'dino-discovery-island-v1';
+const CACHE_NAME = 'dino-discovery-island-v2';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
