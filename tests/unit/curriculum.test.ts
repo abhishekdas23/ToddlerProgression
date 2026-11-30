@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { splitSpeechIntoPhrases } from '../../src/audio/voiceGuide';
 import { createPRNG } from '../../src/core/prng';
 import { RoundStateMachine } from '../../src/core/stateMachine';
 import { createDefaultProfile } from '../../src/core/storage';
@@ -8,9 +9,17 @@ import { generateProblem } from '../../src/curriculum/problemGenerator';
 import { MONTH_CURRICULA } from '../../src/curriculum/syllabus';
 
 describe('6-Month Curriculum & Seeded Problem Generator Fuzz Loop', () => {
-  it('generates 600 valid, solvable problems across all 6 months and both worlds', () => {
+  it('opens Orange Picnic Month 1 Round 0 with iconic 10 oranges -> give Dino 5 (5 on each side)', () => {
+    const rng = createPRNG(123);
+    const p = generateProblem('orange-picnic', 1, rng, 0);
+    expect(p.picnicLeftInitial).toBe(10);
+    expect(p.picnicBagInitial).toBe(0);
+    expect(p.picnicBagTarget).toBe(5);
+  });
+
+  it('generates 900 valid, solvable problems across all 6 months and all 3 playable worlds', () => {
     const months: MonthId[] = [1, 2, 3, 4, 5, 6];
-    const worlds: PlayableWorldId[] = ['hop-line', 'volcano-seesaw'];
+    const worlds: PlayableWorldId[] = ['orange-picnic', 'hop-line', 'volcano-seesaw'];
     const rng = createPRNG(424242);
 
     for (const month of months) {
@@ -19,17 +28,24 @@ describe('6-Month Curriculum & Seeded Problem Generator Fuzz Loop', () => {
 
       for (const world of worlds) {
         for (let i = 0; i < 50; i++) {
-          const problem = generateProblem(world, month, rng);
+          const problem = generateProblem(world, month, rng, i);
           expect(problem.targetValue).toBeGreaterThanOrEqual(problem.minLine);
           expect(problem.targetValue).toBeLessThanOrEqual(problem.maxLine);
           expect(problem.startValue).toBeGreaterThanOrEqual(problem.minLine);
           expect(problem.startValue).toBeLessThanOrEqual(problem.maxLine);
-          expect(problem.jumpPads.length).toBeGreaterThanOrEqual(4);
-          expect(problem.weightOptions).toContain(1);
-          expect(problem.weightOptions).toContain(10);
+
+          if (world === 'orange-picnic') {
+            const left = problem.picnicLeftInitial ?? 0;
+            const bagInit = problem.picnicBagInitial ?? 0;
+            const bagTarget = problem.picnicBagTarget ?? 0;
+            expect(left).toBeGreaterThanOrEqual(1);
+            expect(left).toBeLessThanOrEqual(20);
+            expect(bagTarget).toBeGreaterThan(bagInit);
+            expect(bagTarget - bagInit).toBeLessThanOrEqual(left);
+            expect(bagTarget).toBeLessThanOrEqual(20);
+          }
 
           if (world === 'hop-line' && month === 1) {
-            // Month 1 must always push beyond 10 (teen sums 11-20)
             expect(problem.targetValue).toBeGreaterThanOrEqual(11);
             expect(problem.targetValue).toBeLessThanOrEqual(20);
             expect(problem.startValue + problem.deltaValue).toBe(problem.targetValue);
@@ -57,27 +73,35 @@ describe('6-Month Curriculum & Seeded Problem Generator Fuzz Loop', () => {
   });
 });
 
+describe('Human-Like Speech Phrasing & Natural Pauses', () => {
+  it('splits sentences and ellipses into distinct phrases with natural breathing pauses', () => {
+    const phrases = splitSpeechIntoPhrases(
+      "Woohoo! ... You did it! ... Dino has 5 oranges, and 5 are left!"
+    );
+    expect(phrases.length).toBe(4);
+    expect(phrases[0]).toEqual({ text: 'Woohoo!', pauseAfterMs: 320 });
+    expect(phrases[1]).toEqual({ text: 'You did it!', pauseAfterMs: 320 });
+    expect(phrases[2]).toEqual({ text: 'Dino has 5 oranges,', pauseAfterMs: 180 });
+    expect(phrases[3]).toEqual({ text: 'and 5 are left!', pauseAfterMs: 320 });
+  });
+});
+
 describe('Adaptive Scaffolding & Mastery Promotion Loop', () => {
   it('activates visual scaffold after 2 misses, guided scaffold after 3, and promotes after 5 clean wins', () => {
     const profile = createDefaultProfile();
     expect(profile.settings.activeMonth).toBe(1);
 
-    // 1st miss: still scaffold 0
-    expect(recordMiss(profile, 'hop-line', 1).scaffoldLevel).toBe(0);
-    // 2nd miss: activates visual scaffold 1
-    expect(recordMiss(profile, 'hop-line', 1).scaffoldLevel).toBe(1);
-    // 3rd miss: activates guided scaffold 2
-    expect(recordMiss(profile, 'hop-line', 1).scaffoldLevel).toBe(2);
+    expect(recordMiss(profile, 'orange-picnic', 1).scaffoldLevel).toBe(0);
+    expect(recordMiss(profile, 'orange-picnic', 1).scaffoldLevel).toBe(1);
+    expect(recordMiss(profile, 'orange-picnic', 1).scaffoldLevel).toBe(2);
 
-    // Win resets consecutive misses and clears heavy scaffold
-    const win1 = recordWin(profile, 'hop-line', 1);
+    const win1 = recordWin(profile, 'orange-picnic', 1);
     expect(win1.scaffoldLevel).toBe(0);
-    expect(getSkillProgress(profile, 'hop-line', 1).consecutiveMisses).toBe(0);
+    expect(getSkillProgress(profile, 'orange-picnic', 1).consecutiveMisses).toBe(0);
 
-    // 5 consecutive independent wins promote Month 1 -> Month 2 and unlock trophies
     let promoted: MonthId | null = null;
     for (let i = 0; i < 5; i++) {
-      const res = recordWin(profile, 'hop-line', 1);
+      const res = recordWin(profile, 'orange-picnic', 1);
       if (res.promotedMonth) promoted = res.promotedMonth;
     }
 

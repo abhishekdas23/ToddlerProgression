@@ -1,16 +1,18 @@
 # 🦕 Dino Discovery Island (`ToddlerProgression`)
 
-An interactive, zero-word mathematics & intuitive physics PWA built for a 3.5-year-old who already masters single-digit addition and is advancing into **bridging 10, teen sums (11–20), subtraction across 10, double-digit place value, and intuitive 2D physics**.
+An interactive, storybook-illustrated mathematics & intuitive physics PWA built for a 3.5–4.5-year-old advancing beyond single-digit addition into **hands-on splitting & sharing, bridging 10, teen sums, subtraction across 10, double-digit place value, and intuitive 2D physics**.
 
-## GitHub Pages Deployment
-In **Settings → Pages → Build and deployment → Source**, select **GitHub Actions**. Once the workflow completes, the app publishes to `abhishekdas23.github.io/ToddlerProgression/`.
+## Live URL (GitHub Pages)
+Published automatically via GitHub Actions to `abhishekdas23.github.io/ToddlerProgression/`.
 
-## What's Inside Prototype v1
-- **Hop-Line Canyon:** Parabolic gravity arcs across numbered boulders with **Golden 10-Stones**, Baby Dino (`+1`, `+2`, `−1`) & Mega T-Rex (`+5`, `+10`) jump pads, plus non-punitive physicalized hints.
-- **Volcano Seesaw:** Real fixed-timestep rotational torque physics (`60 Hz`), **dual-input magnetic drag-and-drop AND tap-to-place**, and **Snap-to-Ten fusion** (10 single pebbles physically fuse into a Golden `10`-Boulder!).
-- **Dino Physics Sandbox:** Free-play bouncy eggs, heavy `10`-boulders, jumping raptors, and an **Earth vs. Moon low-gravity** toggle.
-- **Toddler-Proof Parent Gate:** Hold `⚙️` (top-left, clear of the bottom wrist-rest dead zone) for ~2 seconds to switch across all **6 Months of Progression**, toggle voice/SFX/scaffolds, or launch the **Live Visual Self-Test Loop** (`?autotest=1`).
-- **Automated Functional & UI Test Gate:** Every push runs TypeScript checks, Vitest headless physics/curriculum fuzzing (600+ seeded rounds), and Playwright real-browser functional & UI invariant testing across both tablet (`1280×800`) and phone (`915×412`) viewports before deploying to GitHub Pages.
+## What's Inside Prototype v2
+- **🍊 Dino's Orange Picnic (Mid-Screen Touch & Drag Game):** Starts with 10 juicy oranges in a woven picnic basket on the left and Dino's backpack on the right—touch and drag (or tap-to-fly) 5 oranges into Dino's bag so 5 remain on each side! Scales across Months 1–6 into teen splits, bridging 10, and fair sharing up to 20.
+- **🦖 Hop-Line Canyon:** Parabolic gravity arcs across numbered stones with **Golden 10-Stones**, glowing dangling fruit targets, and Baby Dino / Mega T-Rex jump pads.
+- **⚖️ Volcano Seesaw:** Snappy 60 Hz lever torque physics with a storybook 3-horned Triceratops, **Snap-to-Ten fusion** (10 single pebbles fuse into a Golden `10`-Boulder), and dual-input drag-and-drop or tap-to-place.
+- **🌙 Dino Physics Sandbox:** Free-play bouncy oranges, heavy `10`-boulders, kickable raptors, and **Earth vs. Moon** low-gravity mode.
+- **Storybook Graphics & Joyful Celebrations:** Multi-layered valley with swaying palm trees, shaded blinking dinosaurs, animated victory confetti, celebratory banners, and warm spoken congratulations whenever a goal is reached.
+- **Human-Like Phrased Voice + One-Tap Global Mute:** Automatically selects the most natural human voice available on the device, inserts natural breathing pauses between sentences/commas, and provides a permanent top-right **`🔊 / 🔇`** mute toggle on every screen.
+- **Automated Verification Gate:** Every push runs TypeScript strict checking, 900+ Vitest curriculum/physics/speech tests, production Vite bundling, and Playwright real-browser E2E testing across tablet (`1280×800`) and phone (`915×412`) viewports before deploying.
 
 ## Local Development & Verification Loop
 ```bash

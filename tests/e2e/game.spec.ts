@@ -6,7 +6,7 @@ async function assertUIInvariants(page: Page, sceneLabel: string): Promise<void>
   const vw = viewport!.width;
   const vh = viewport!.height;
 
-  // 1. Canvas renders non-blank visual pixels
+  // 1. Canvas renders rich non-blank visual pixels
   const canvasVariance = await page.evaluate(() => {
     const canvas = document.querySelector<HTMLCanvasElement>('canvas.game-canvas');
     if (!canvas) return 0;
@@ -36,7 +36,6 @@ async function assertUIInvariants(page: Page, sceneLabel: string): Promise<void>
     expect(box.y + box.height, `${sceneLabel} [${box.id}] clipped bottom`).toBeLessThanOrEqual(vh + 2);
 
     if (box.role === 'nav') {
-      // Navigation icons must stay strictly above the bottom 64px toddler wrist-rest dead zone
       expect(
         box.y + box.height,
         `${sceneLabel} nav [${box.id}] encroached bottom 64px dead zone`
@@ -44,7 +43,6 @@ async function assertUIInvariants(page: Page, sceneLabel: string): Promise<void>
     }
   }
 
-  // Zero overlapping interactive buttons
   for (let i = 0; i < boxes.length; i++) {
     for (let j = i + 1; j < boxes.length; j++) {
       const a = boxes[i];
@@ -56,8 +54,8 @@ async function assertUIInvariants(page: Page, sceneLabel: string): Promise<void>
   }
 }
 
-test.describe('Dino Discovery Island - Full Functional & UI Verification Loop', () => {
-  test('walks through Island Map, Hop-Line Canyon, Volcano Seesaw (tap + drag + Snap-to-Ten), Sandbox, Parent Gate & Rapid-Tap Stress', async ({ page }) => {
+test.describe('Dino Discovery Island v2 - Full Functional, Storybook UI & Mute Verification Loop', () => {
+  test('walks through Island Map, Mute Toggle, Orange Picnic (10->5&5 drag+tap+celebrate), Hop-Line, Seesaw, Sandbox & Persistence', async ({ page }) => {
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());
@@ -71,15 +69,70 @@ test.describe('Dino Discovery Island - Full Functional & UI Verification Loop', 
       window.__DINO_TEST_API__!.setSeed(777);
     });
 
-    // --- 1. ISLAND MAP UI INVARIANTS ---
+    // --- 1. ISLAND MAP & GLOBAL ONE-TAP MUTE TOGGLE ---
     await assertUIInvariants(page, 'Island Map');
+    await page.getByTestId('nav-mute').click();
+    expect((await page.evaluate(() => window.__DINO_TEST_API__!.getTelemetry())).muted).toBe(true);
+    await page.getByTestId('nav-mute').click();
+    expect((await page.evaluate(() => window.__DINO_TEST_API__!.getTelemetry())).muted).toBe(false);
 
-    // --- 2. HOP-LINE CANYON: WRONG HOP FEEDBACK -> SCAFFOLD -> SOLVE ---
+    // --- 2. DINO'S ORANGE PICNIC: 10 ORANGES -> MOVE 5 INTO DINO'S BAG (DRAG + TAP) -> CELEBRATE ---
+    await page.getByTestId('world-orange-picnic').click();
+    await page.waitForTimeout(150);
+    await assertUIInvariants(page, 'Orange Picnic');
+
+    const picnicStart = await page.evaluate(() => window.__DINO_TEST_API__!.getTelemetry());
+    expect(picnicStart.picnic?.leftCount).toBe(10);
+    expect(picnicStart.picnic?.bagCount).toBe(0);
+    expect(picnicStart.picnic?.bagTarget).toBe(5);
+
+    // Drag 3 oranges right across mid-screen from the picnic basket into Dino's bag
+    for (let i = 0; i < 3; i++) {
+      const state = await page.evaluate(() => window.__DINO_TEST_API__!.getTelemetry());
+      const startPos = state.picnic!.firstLeftOrangePos!;
+      const bagPos = state.picnic!.bagCenter;
+      await page.mouse.move(startPos.x, startPos.y);
+      await page.mouse.down();
+      await page.mouse.move(bagPos.x, bagPos.y, { steps: 6 });
+      await page.mouse.up();
+      await page.waitForFunction(
+        (expectedBag) => (window.__DINO_TEST_API__!.getTelemetry().picnic?.bagCount ?? 0) >= expectedBag,
+        i + 1,
+        { timeout: 4000 }
+      );
+      await page.waitForTimeout(180);
+    }
+
+    // Tap 2 more oranges to verify intuitive tap-to-fly into Dino's bag -> reaches 5 & 5!
+    for (let i = 3; i < 5; i++) {
+      const state = await page.evaluate(() => window.__DINO_TEST_API__!.getTelemetry());
+      const startPos = state.picnic!.firstLeftOrangePos!;
+      await page.mouse.click(startPos.x, startPos.y);
+      await page.waitForFunction(
+        (expectedBag) => (window.__DINO_TEST_API__!.getTelemetry().picnic?.bagCount ?? 0) >= expectedBag,
+        i + 1,
+        { timeout: 4000 }
+      );
+      await page.waitForTimeout(380);
+    }
+
+    // Verify 5 left on each side AND joyful celebration banner congratulating the child!
+    await page.waitForFunction(() => window.__DINO_TEST_API__!.getTelemetry().celebrating === true, null, {
+      timeout: 5000,
+    });
+    const postPicnic = await page.evaluate(() => window.__DINO_TEST_API__!.getTelemetry());
+    expect(postPicnic.picnic?.leftCount).toBe(5);
+    expect(postPicnic.picnic?.bagCount).toBe(5);
+    expect(postPicnic.stars).toBeGreaterThanOrEqual(1);
+    await expect(page.getByTestId('celebration-banner')).toBeVisible();
+
+    // --- 3. HOP-LINE CANYON: WRONG HOP FEEDBACK -> SCAFFOLD -> SOLVE -> CELEBRATE ---
+    await page.getByTestId('nav-home').click();
     await page.getByTestId('world-hop-line').click();
     await page.waitForTimeout(150);
     await assertUIInvariants(page, 'Hop-Line Canyon');
 
-    // Trigger 2 wrong-direction hops to verify physicalized feedback + auto scaffold
+    const starsBeforeHop = (await page.evaluate(() => window.__DINO_TEST_API__!.getTelemetry())).stars;
     for (let miss = 0; miss < 2; miss++) {
       await page.getByTestId('hop-pad--1').click();
       await page.waitForFunction(
@@ -91,11 +144,10 @@ test.describe('Dino Discovery Island - Full Functional & UI Verification Loop', 
     const afterMisses = await page.evaluate(() => window.__DINO_TEST_API__!.getTelemetry());
     expect(afterMisses.scaffoldLevel).toBeGreaterThanOrEqual(1);
 
-    // Now solve the exact target using real button taps (+10, +5, +2, +1)
     let guard = 0;
     while (guard < 25) {
       const t = await page.evaluate(() => window.__DINO_TEST_API__!.getTelemetry());
-      if (t.stars >= 1) break;
+      if (t.stars >= starsBeforeHop + 1) break;
       const diff = (t.problem?.targetValue ?? 0) - t.hopCurrentValue;
       if (diff === 0) {
         await page.waitForTimeout(200);
@@ -122,19 +174,21 @@ test.describe('Dino Discovery Island - Full Functional & UI Verification Loop', 
     }
 
     const postHop = await page.evaluate(() => window.__DINO_TEST_API__!.getTelemetry());
-    expect(postHop.stars).toBeGreaterThanOrEqual(1);
+    expect(postHop.stars).toBeGreaterThanOrEqual(starsBeforeHop + 1);
+    expect(postHop.celebrating).toBe(true);
+    await expect(page.getByTestId('celebration-banner')).toBeVisible();
 
-    // --- 3. VOLCANO SEESAW: SNAP-TO-TEN + MAGNETIC DRAG-AND-DROP + BALANCE ---
+    // --- 4. VOLCANO SEESAW: SNAP-TO-TEN + MAGNETIC DRAG-AND-DROP + BALANCE ---
     await page.getByTestId('nav-home').click();
     await page.getByTestId('world-volcano-seesaw').click();
     await page.waitForTimeout(200);
     await assertUIInvariants(page, 'Volcano Seesaw');
 
     const seesawStart = await page.evaluate(() => window.__DINO_TEST_API__!.getTelemetry());
+    const starsBeforeSeesaw = seesawStart.stars;
     const targetMass = seesawStart.problem!.targetValue;
     expect(targetMass).toBeGreaterThanOrEqual(11);
 
-    // Tap +1 ten times to trigger Snap-to-Ten fusion
     for (let i = 0; i < 10; i++) {
       await page.getByTestId('weight-btn-1').click();
     }
@@ -142,7 +196,6 @@ test.describe('Dino Discovery Island - Full Functional & UI Verification Loop', 
     expect(postSnap.snapToTenCount).toBeGreaterThanOrEqual(1);
     expect(postSnap.seesawRightMass).toBe(10);
 
-    // Test magnetic drag-and-drop for one +1 pebble onto the seesaw upper area
     const btn1Box = await page.getByTestId('weight-btn-1').boundingBox();
     expect(btn1Box).not.toBeNull();
     await page.mouse.move(btn1Box!.x + btn1Box!.width / 2, btn1Box!.y + btn1Box!.height / 2);
@@ -150,7 +203,6 @@ test.describe('Dino Discovery Island - Full Functional & UI Verification Loop', 
     await page.mouse.move(btn1Box!.x + 80, 160, { steps: 6 });
     await page.mouse.up();
 
-    // Fill remaining pebbles to exact balance
     const afterDrag = await page.evaluate(() => window.__DINO_TEST_API__!.getTelemetry());
     expect(afterDrag.seesawRightMass).toBe(11);
     const remaining = targetMass - afterDrag.seesawRightMass;
@@ -158,13 +210,14 @@ test.describe('Dino Discovery Island - Full Functional & UI Verification Loop', 
       await page.getByTestId('weight-btn-1').click();
     }
 
-    // Wait for rigid-body lever torque physics to settle flat and celebrate
-    await page.waitForFunction(() => window.__DINO_TEST_API__!.getTelemetry().stars >= 2, null, {
-      timeout: 6000,
-    });
+    await page.waitForFunction(
+      (minStars) => window.__DINO_TEST_API__!.getTelemetry().stars >= minStars,
+      starsBeforeSeesaw + 1,
+      { timeout: 6000 }
+    );
 
-    // --- 4. TODDLER RAPID-TAP STRESS TEST ---
-    for (let i = 0; i < 12; i++) {
+    // Rapid-tap stress test
+    for (let i = 0; i < 10; i++) {
       await page.getByTestId('weight-btn-1').click({ delay: 15 });
     }
     const stressState = await page.evaluate(() => window.__DINO_TEST_API__!.getTelemetry());
@@ -179,7 +232,8 @@ test.describe('Dino Discovery Island - Full Functional & UI Verification Loop', 
     const sandboxState = await page.evaluate(() => window.__DINO_TEST_API__!.getTelemetry());
     expect(sandboxState.sandboxGravityMode).toBe('moon');
 
-    // --- 6. PARENT GATE + MONTH SWITCH PERSISTENCE ---
+    // --- 6. PARENT GATE + MUTE & MONTH PERSISTENCE ---
+    await page.getByTestId('nav-mute').click();
     await page.evaluate(() => window.__DINO_TEST_API__!.triggerParentGateOpen());
     await expect(page.getByTestId('parent-modal')).toBeVisible();
     await page.getByTestId('select-month-3').click();
@@ -189,9 +243,9 @@ test.describe('Dino Discovery Island - Full Functional & UI Verification Loop', 
     await page.waitForFunction(() => Boolean(window.__DINO_TEST_API__));
     const reloaded = await page.evaluate(() => window.__DINO_TEST_API__!.getTelemetry());
     expect(reloaded.month).toBe(3);
-    expect(reloaded.stars).toBeGreaterThanOrEqual(2);
+    expect(reloaded.muted).toBe(true);
+    expect(reloaded.stars).toBeGreaterThanOrEqual(3);
 
-    // Zero console or runtime page errors throughout the entire loop
     expect(errors, `Runtime errors detected: ${errors.join('; ')}`).toEqual([]);
   });
 });

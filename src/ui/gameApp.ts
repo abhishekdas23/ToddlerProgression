@@ -8,6 +8,7 @@ import type {
   InteractiveHitbox,
   MathProblem,
   MonthId,
+  PicnicTelemetry,
   PlayerProfile,
   PlayableWorldId,
   SeesawWeight,
@@ -32,14 +33,35 @@ import {
 } from '../physics/engine2d';
 import { SandboxPhysicsWorld, type SandboxBodyKind } from '../physics/sandboxPhysics';
 import {
+  drawDinoBag,
+  drawGuidedArrow,
+  drawOrange,
   drawParticles,
+  drawPicnicBasket,
   drawRaptor,
   drawSkyAndVolcano,
   drawTriceratops,
   drawWeightBoulder,
 } from './dinoArt';
 
-const CELEBRATION_PALETTE = ['#ff595e', '#ffca3a', '#8ac926', '#1982c4', '#6a4c93', '#ffffff'];
+const CELEBRATION_PALETTE = ['#ff595e', '#ffca3a', '#8ac926', '#1982c4', '#ff9f1c', '#ffffff'];
+
+interface PicnicOrange {
+  id: number;
+  zone: 'left' | 'bag';
+  x: number;
+  y: number;
+  flyArc: JumpArcState | null;
+  targetZone: 'left' | 'bag' | null;
+}
+
+interface PicnicLayout {
+  basket: { x: number; y: number; w: number; h: number };
+  bag: { x: number; y: number; w: number; h: number };
+  dinoX: number;
+  dinoY: number;
+  orangeRadius: number;
+}
 
 export class DinoGameApp {
   private root: HTMLElement;
@@ -58,6 +80,23 @@ export class DinoGameApp {
   private parentGateOpen = false;
   private selfTestBannerEl: HTMLElement | null = null;
 
+  // Celebration banner state (shared across all playable worlds)
+  private celebrating = false;
+  private celebrationTitle = '';
+  private celebrationSubtitle = '';
+  private celebrateTimer = 0;
+  private celebrateConfettiTick = 0;
+
+  // Orange Picnic state (mid-screen drag & tap fruit sharing)
+  private picnicRoundIndex = 0;
+  private picnicOranges: PicnicOrange[] = [];
+  private draggedOrangeId: number | null = null;
+  private orangeDragStartX = 0;
+  private orangeDragStartY = 0;
+  private orangeMovedDist = 0;
+  private picnicIdleSec = 0;
+  private picnicDinoMood: 'happy' | 'curious' | 'celebrate' = 'happy';
+
   // Hop-Line Canyon state
   private hopCurrentValue = 0;
   private hopPrevValue = 0;
@@ -66,7 +105,6 @@ export class DinoGameApp {
   private raptorMood: 'happy' | 'curious' | 'celebrate' = 'happy';
   private raptorSquashX = 1;
   private raptorSquashY = 1;
-  private hopCelebrateTimer = 0;
 
   // Volcano Seesaw state
   private seesaw = new SeesawPhysics();
@@ -98,13 +136,29 @@ export class DinoGameApp {
 
   constructor(root: HTMLElement) {
     this.root = root;
-    this.sfx.enabled = this.profile.settings.sfxEnabled;
-    this.voice.enabled = this.profile.settings.voiceEnabled;
+    this.syncAudioSettings();
     this.mountDOM();
     this.attachCanvasEvents();
     this.openWorld('island-map');
     this.startLoop();
     this.exposeTestAPI();
+  }
+
+  private syncAudioSettings(): void {
+    this.sfx.enabled = this.profile.settings.sfxEnabled;
+    this.voice.enabled = this.profile.settings.voiceEnabled;
+    this.sfx.setMuted(this.profile.settings.muted);
+    this.voice.setMuted(this.profile.settings.muted);
+  }
+
+  private toggleMute(): void {
+    this.profile.settings.muted = !this.profile.settings.muted;
+    this.syncAudioSettings();
+    saveProfile(this.profile);
+    if (!this.profile.settings.muted) {
+      this.sfx.playPop(2);
+    }
+    this.renderUI();
   }
 
   private mountDOM(): void {
@@ -124,7 +178,12 @@ export class DinoGameApp {
     this.root.appendChild(shell);
 
     this.resizeCanvas();
-    window.addEventListener('resize', () => this.resizeCanvas());
+    window.addEventListener('resize', () => {
+      this.resizeCanvas();
+      if (this.world === 'orange-picnic') {
+        this.relayoutPicnicOranges();
+      }
+    });
   }
 
   private resizeCanvas(): void {
@@ -146,6 +205,11 @@ export class DinoGameApp {
       this.pointerX = e.clientX;
       this.pointerY = e.clientY;
 
+      if (this.world === 'orange-picnic') {
+        this.handlePicnicPointerDown(e);
+        return;
+      }
+
       if (this.world === 'sandbox') {
         const kicked = this.sandbox.kickNearest(e.clientX, e.clientY);
         if (kicked) {
@@ -166,7 +230,6 @@ export class DinoGameApp {
       }
 
       if (this.world === 'volcano-seesaw' && this.fsm.getPhase() === 'AWAITING_INPUT') {
-        // Allow tapping the right seesaw tray directly to pop the last added weight off
         const tray = this.getSeesawRightTrayRect();
         if (
           e.clientX >= tray.x &&
@@ -179,14 +242,45 @@ export class DinoGameApp {
         }
       }
     });
+
+    window.addEventListener('pointermove', (e) => {
+      if (this.world === 'orange-picnic' && this.draggedOrangeId !== null) {
+        this.pointerX = e.clientX;
+        this.pointerY = e.clientY;
+        const orange = this.picnicOranges.find((o) => o.id === this.draggedOrangeId);
+        if (orange) {
+          orange.x = e.clientX;
+          orange.y = e.clientY;
+          this.orangeMovedDist = Math.max(
+            this.orangeMovedDist,
+            Math.hypot(e.clientX - this.orangeDragStartX, e.clientY - this.orangeDragStartY)
+          );
+          this.picnicIdleSec = 0;
+        }
+      }
+    });
+
+    const handleOrangeRelease = (e: PointerEvent) => {
+      if (this.world === 'orange-picnic' && this.draggedOrangeId !== null) {
+        this.handlePicnicPointerUp(e);
+      }
+    };
+    window.addEventListener('pointerup', handleOrangeRelease);
+    window.addEventListener('pointercancel', handleOrangeRelease);
   }
 
   openWorld(nextWorld: WorldId): void {
     this.voice.stop();
     this.world = nextWorld;
     this.parentGateOpen = false;
+    this.celebrating = false;
+    this.celebrationTitle = '';
+    this.celebrationSubtitle = '';
+    this.celebrateTimer = 0;
     this.hopJump = null;
     this.raptorMood = 'happy';
+    this.picnicDinoMood = 'happy';
+    this.draggedOrangeId = null;
     this.particles.particles = [];
     this.draggingWeightValue = null;
     this.pendingRenderUI = false;
@@ -195,7 +289,10 @@ export class DinoGameApp {
       this.dragGhostEl = null;
     }
 
-    if (nextWorld === 'hop-line' || nextWorld === 'volcano-seesaw') {
+    if (nextWorld === 'orange-picnic') {
+      this.picnicRoundIndex = 0;
+      this.startNewRound('orange-picnic');
+    } else if (nextWorld === 'hop-line' || nextWorld === 'volcano-seesaw') {
       this.startNewRound(nextWorld);
     } else {
       this.problem = null;
@@ -206,7 +303,7 @@ export class DinoGameApp {
         this.sandbox.spawn('raptor', w * 0.35, 140);
         this.sandbox.spawn('egg', w * 0.52, 120);
         this.sandbox.spawn('boulder10', w * 0.66, 120);
-        this.voice.speak('Dino sandbox! Tap to bounce!');
+        this.voice.speak('Dino sandbox! ... Tap anywhere to bounce!');
       }
       this.renderUI();
     }
@@ -214,21 +311,40 @@ export class DinoGameApp {
 
   private startNewRound(world: PlayableWorldId): void {
     const month = this.profile.settings.activeMonth;
-    this.problem = generateProblem(world, month, this.rng);
+    this.problem = generateProblem(world, month, this.rng, world === 'orange-picnic' ? this.picnicRoundIndex : 0);
     this.fsm.forceReset('IDLE_INTRO');
     this.fsm.transition('AWAITING_INPUT');
+    this.celebrating = false;
+    this.celebrationTitle = '';
+    this.celebrationSubtitle = '';
+    this.celebrateTimer = 0;
     this.raptorMood = 'happy';
+    this.picnicDinoMood = 'happy';
     this.hopJump = null;
-    this.hopCelebrateTimer = 0;
 
-    if (world === 'hop-line') {
+    if (world === 'orange-picnic') {
+      this.initPicnicOranges(this.problem);
+      this.picnicIdleSec = 0;
+      const leftInit = this.problem.picnicLeftInitial ?? 10;
+      const bagInit = this.problem.picnicBagInitial ?? 0;
+      const bagTarget = this.problem.picnicBagTarget ?? 5;
+      if (bagInit === 0) {
+        this.voice.speak(
+          `There are ${leftInit} juicy oranges! ... Drag ${bagTarget} oranges into Dino's bag!`
+        );
+      } else {
+        this.voice.speak(
+          `Dino has ${bagInit} oranges in his bag. ... Move ${bagTarget - bagInit} more to make ${bagTarget}!`
+        );
+      }
+    } else if (world === 'hop-line') {
       this.hopCurrentValue = this.problem.startValue;
       this.hopPrevValue = this.problem.startValue;
       this.hopLastDelta = 0;
       const phrase =
         this.problem.operation === 'sub'
-          ? `Hop back from ${this.problem.startValue} to ${this.problem.targetValue}!`
-          : `Help Dino jump from ${this.problem.startValue} to ${this.problem.targetValue}!`;
+          ? `Hop back from ${this.problem.startValue}, ... all the way to ${this.problem.targetValue}!`
+          : `Help Dino jump from ${this.problem.startValue}, ... to ${this.problem.targetValue}!`;
       this.voice.speak(phrase);
     } else {
       this.rightWeights = [];
@@ -238,9 +354,40 @@ export class DinoGameApp {
       this.seesaw.reset(this.problem.targetValue, sumWeights(this.rightWeights));
       this.seesawStableFrames = 0;
       this.seesawEvaluateCooldown = 0;
-      this.voice.speak(`Balance the seesaw! Make ${this.problem.targetValue}!`);
+      this.voice.speak(`Let's balance the seesaw! ... Make ${this.problem.targetValue}!`);
     }
 
+    this.renderUI();
+  }
+
+  private triggerCelebration(
+    world: PlayableWorldId,
+    title: string,
+    subtitle: string,
+    speech: string,
+    burstX: number,
+    burstY: number
+  ): void {
+    if (!this.problem) return;
+    this.fsm.transition('CELEBRATE');
+    this.celebrating = true;
+    this.celebrationTitle = title;
+    this.celebrationSubtitle = subtitle;
+    this.celebrateTimer = 2.3;
+    this.celebrateConfettiTick = 0;
+
+    this.sfx.playCelebrate();
+    this.particles.burst(burstX, burstY, 44, CELEBRATION_PALETTE, 380);
+    this.particles.burst(window.innerWidth * 0.28, window.innerHeight * 0.36, 26, CELEBRATION_PALETTE, 320);
+    this.particles.burst(window.innerWidth * 0.72, window.innerHeight * 0.36, 26, CELEBRATION_PALETTE, 320);
+
+    const outcome = recordWin(this.profile, world, this.problem.month);
+    saveProfile(this.profile);
+
+    const fullSpeech = outcome.unlockedTrophy
+      ? `${speech} ... Plus, you won a new dino trophy!`
+      : speech;
+    this.voice.speak(fullSpeech, true);
     this.renderUI();
   }
 
@@ -248,8 +395,257 @@ export class DinoGameApp {
     if (this.profile.settings.alwaysScaffold) {
       return 1;
     }
-    if (this.world !== 'hop-line' && this.world !== 'volcano-seesaw') return 0;
+    if (this.world !== 'orange-picnic' && this.world !== 'hop-line' && this.world !== 'volcano-seesaw') {
+      return 0;
+    }
     return getSkillProgress(this.profile, this.world, this.profile.settings.activeMonth).scaffoldLevel;
+  }
+
+  // ==================== DINO'S ORANGE PICNIC (MID-SCREEN HANDS-ON GAME) ====================
+
+  private getPicnicLayout(): PicnicLayout {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const compact = h <= 480;
+    const topSafe = compact ? 98 : 126;
+    const bottomSafe = h - (compact ? 22 : 42);
+    const boxH = Math.max(180, bottomSafe - topSafe);
+
+    const basketW = Math.min(460, w * 0.42);
+    const basketX = Math.max(18, w * 0.05);
+
+    const bagW = Math.min(340, w * 0.32);
+    const bagX = Math.min(w - bagW - 18, w * 0.54);
+
+    const colStep = (basketW - 36) / 5;
+    const rowStep = (boxH - 36) / 4;
+    const orangeRadius = Math.max(16, Math.min(27, colStep * 0.41, rowStep * 0.41));
+
+    const dinoX = Math.min(w - 58, bagX + bagW + Math.min(68, (w - (bagX + bagW)) * 0.55));
+    const dinoY = topSafe + boxH - 8;
+
+    return {
+      basket: { x: basketX, y: topSafe, w: basketW, h: boxH },
+      bag: { x: bagX, y: topSafe, w: bagW, h: boxH },
+      dinoX,
+      dinoY,
+      orangeRadius,
+    };
+  }
+
+  private getOrangeSlotPosition(zone: 'left' | 'bag', index: number): { x: number; y: number } {
+    const layout = this.getPicnicLayout();
+    const box = zone === 'left' ? layout.basket : layout.bag;
+    const cols = zone === 'left' ? 5 : 4;
+    const col = index % cols;
+    const row = Math.floor(index / cols);
+
+    const padX = zone === 'left' ? 24 : 26;
+    const padTop = zone === 'left' ? 38 : 48;
+    const usableW = Math.max(80, box.w - padX * 2);
+    const usableH = Math.max(80, box.h - padTop - 24);
+    const cellW = usableW / cols;
+    const rows = zone === 'left' ? 4 : 5;
+    const cellH = Math.min(layout.orangeRadius * 2.45, usableH / rows);
+
+    return {
+      x: box.x + padX + cellW * (col + 0.5),
+      y: box.y + padTop + cellH * (row + 0.5),
+    };
+  }
+
+  private initPicnicOranges(p: MathProblem): void {
+    const leftCount = p.picnicLeftInitial ?? 10;
+    const bagCount = p.picnicBagInitial ?? 0;
+    const list: PicnicOrange[] = [];
+    let id = 1;
+
+    for (let i = 0; i < leftCount; i++) {
+      const pos = this.getOrangeSlotPosition('left', i);
+      list.push({ id: id++, zone: 'left', x: pos.x, y: pos.y, flyArc: null, targetZone: null });
+    }
+    for (let i = 0; i < bagCount; i++) {
+      const pos = this.getOrangeSlotPosition('bag', i);
+      list.push({ id: id++, zone: 'bag', x: pos.x, y: pos.y, flyArc: null, targetZone: null });
+    }
+    this.picnicOranges = list;
+  }
+
+  private relayoutPicnicOranges(): void {
+    let leftIdx = 0;
+    let bagIdx = 0;
+    for (const o of this.picnicOranges) {
+      if (o.id === this.draggedOrangeId || o.flyArc?.active) continue;
+      if (o.zone === 'left') {
+        const pos = this.getOrangeSlotPosition('left', leftIdx++);
+        o.x = pos.x;
+        o.y = pos.y;
+      } else {
+        const pos = this.getOrangeSlotPosition('bag', bagIdx++);
+        o.x = pos.x;
+        o.y = pos.y;
+      }
+    }
+  }
+
+  private getPicnicCounts(): { leftCount: number; bagCount: number } {
+    let leftCount = 0;
+    let bagCount = 0;
+    for (const o of this.picnicOranges) {
+      const effectiveZone = o.targetZone ?? o.zone;
+      if (effectiveZone === 'left') leftCount += 1;
+      else bagCount += 1;
+    }
+    return { leftCount, bagCount };
+  }
+
+  private handlePicnicPointerDown(e: PointerEvent): void {
+    if (!this.problem || this.celebrating) return;
+    const phase = this.fsm.getPhase();
+    if (phase === 'CELEBRATE' || phase === 'NEXT_ROUND') return;
+
+    const layout = this.getPicnicLayout();
+    const hitRadius = Math.max(36, layout.orangeRadius + 16);
+
+    // Search top-most orange under pointer
+    let picked: PicnicOrange | null = null;
+    let bestDist = hitRadius;
+    for (let i = this.picnicOranges.length - 1; i >= 0; i--) {
+      const o = this.picnicOranges[i];
+      if (o.flyArc?.active) continue;
+      const d = Math.hypot(e.clientX - o.x, e.clientY - o.y);
+      if (d <= bestDist) {
+        bestDist = d;
+        picked = o;
+      }
+    }
+
+    if (!picked) return;
+    this.draggedOrangeId = picked.id;
+    this.orangeDragStartX = e.clientX;
+    this.orangeDragStartY = e.clientY;
+    this.orangeMovedDist = 0;
+    this.picnicIdleSec = 0;
+    this.sfx.playPop(0);
+  }
+
+  private handlePicnicPointerUp(e: PointerEvent): void {
+    if (this.draggedOrangeId === null || !this.problem) return;
+    const orange = this.picnicOranges.find((o) => o.id === this.draggedOrangeId);
+    this.draggedOrangeId = null;
+    if (!orange) return;
+
+    const layout = this.getPicnicLayout();
+    const w = window.innerWidth;
+
+    let destination: 'left' | 'bag' = orange.zone;
+    if (this.orangeMovedDist < 16) {
+      // Quick tap-to-fly: playfully arcs orange to the opposite side!
+      destination = orange.zone === 'left' ? 'bag' : 'left';
+    } else {
+      // Drag drop: check which side of mid-screen / target box it landed on
+      const inBagArea =
+        e.clientX >= layout.bag.x - 45 ||
+        e.clientX > w * 0.49;
+      destination = inBagArea ? 'bag' : 'left';
+    }
+
+    if (destination === orange.zone) {
+      // Gently snap back to its home slot
+      this.relayoutPicnicOranges();
+      return;
+    }
+
+    // Launch orange cleanly into its new slot (instant-feel short parabolic pop on drag, arc on tap)
+    const destCount = this.picnicOranges.filter(
+      (o) => o.id !== orange.id && (o.targetZone ?? o.zone) === destination
+    ).length;
+    const slotPos = this.getOrangeSlotPosition(destination, destCount);
+    orange.targetZone = destination;
+    const duration = this.orangeMovedDist < 16 ? 0.34 : 0.14;
+    orange.flyArc = createParabolicJump(orange.x, orange.y, slotPos.x, slotPos.y, duration, 1200);
+    this.fsm.transition('SIMULATING_ACTION');
+  }
+
+  private onPicnicOrangeLanded(orange: PicnicOrange): void {
+    if (!this.problem || !orange.targetZone) return;
+    orange.zone = orange.targetZone;
+    orange.targetZone = null;
+    this.relayoutPicnicOranges();
+
+    const { leftCount, bagCount } = this.getPicnicCounts();
+    const target = this.problem.picnicBagTarget ?? 5;
+
+    this.particles.burst(orange.x, orange.y, 12, ['#ffe066', '#ff9f1c', '#ffffff'], 180);
+    this.sfx.playPop(bagCount);
+    this.renderUI();
+
+    // Wait if any other orange is still flying mid-air
+    const anyFlying = this.picnicOranges.some((o) => o.flyArc?.active);
+    if (anyFlying) return;
+
+    this.fsm.transition('EVALUATING');
+
+    if (bagCount === target) {
+      this.picnicDinoMood = 'celebrate';
+      const layout = this.getPicnicLayout();
+      const subtitle =
+        leftCount === bagCount
+          ? `🍊 ${leftCount}  &  🎒 ${bagCount}`
+          : `🎒 ${bagCount}  |  🍊 ${leftCount}`;
+      const speech =
+        leftCount === bagCount
+          ? `Woohoo! ... You did it! ... Dino has ${bagCount} oranges, and ${leftCount} are left! Both sides have ${bagCount}!`
+          : `Yay! ... Awesome job! ... Dino has ${bagCount} oranges, and ${leftCount} are left in the basket!`;
+      this.triggerCelebration('🎉 Way to Go! 🎉', subtitle, speech, layout.bag.x + layout.bag.w * 0.5, layout.bag.y + 80);
+      return;
+    }
+
+    if (bagCount > target) {
+      this.picnicDinoMood = 'curious';
+      recordMiss(this.profile, 'orange-picnic', this.problem.month);
+      saveProfile(this.profile);
+      this.sfx.playGentleNudge();
+      const extra = bagCount - target;
+      this.voice.speak(
+        `Oops, that's ${bagCount}! ... Move ${extra} ${extra === 1 ? 'orange' : 'oranges'} back to the basket.`
+      );
+      this.fsm.transition('MISMATCH_FEEDBACK');
+      this.renderUI();
+      return;
+    }
+
+    // Encouraging live counting on the way to the target!
+    this.picnicDinoMood = 'happy';
+    const remaining = target - bagCount;
+    if (bagCount > 0) {
+      this.voice.speak(`${bagCount}! ... ${remaining} more!`);
+    }
+    this.fsm.transition('AWAITING_INPUT');
+    this.renderUI();
+  }
+
+  private getPicnicTelemetry(): PicnicTelemetry | null {
+    if (this.world !== 'orange-picnic' || !this.problem) return null;
+    const layout = this.getPicnicLayout();
+    const { leftCount, bagCount } = this.getPicnicCounts();
+    const firstLeft = this.picnicOranges.find((o) => o.zone === 'left' && !o.flyArc?.active);
+    const firstBag = this.picnicOranges.find((o) => o.zone === 'bag' && !o.flyArc?.active);
+    return {
+      leftCount,
+      bagCount,
+      bagTarget: this.problem.picnicBagTarget ?? 5,
+      firstLeftOrangePos: firstLeft ? { x: Math.round(firstLeft.x), y: Math.round(firstLeft.y) } : null,
+      firstBagOrangePos: firstBag ? { x: Math.round(firstBag.x), y: Math.round(firstBag.y) } : null,
+      bagCenter: {
+        x: Math.round(layout.bag.x + layout.bag.w * 0.5),
+        y: Math.round(layout.bag.y + layout.bag.h * 0.5),
+      },
+      basketCenter: {
+        x: Math.round(layout.basket.x + layout.basket.w * 0.5),
+        y: Math.round(layout.basket.y + layout.basket.h * 0.5),
+      },
+    };
   }
 
   // ==================== HOP-LINE CANYON LOGIC ====================
@@ -315,7 +711,6 @@ export class DinoGameApp {
     this.hopCurrentValue = nextVal;
     this.sfx.playHop(nextVal);
 
-    // Golden 10 celebration sparkle when crossing or landing on a multiple of 10
     if (nextVal > 0 && nextVal % 10 === 0) {
       this.sfx.playSnapTen();
       this.particles.burst(toPos.x, toPos.y - 24, 14, ['#ffe066', '#ffb703', '#ffffff'], 220);
@@ -330,22 +725,17 @@ export class DinoGameApp {
 
     if (this.hopCurrentValue === this.problem.targetValue) {
       this.raptorMood = 'celebrate';
-      this.fsm.transition('CELEBRATE');
-      this.sfx.playCelebrate();
-      if (pos) {
-        this.particles.burst(pos.x, pos.y - 60, 34, CELEBRATION_PALETTE, 340);
-      }
-      const outcome = recordWin(this.profile, 'hop-line', this.problem.month);
-      saveProfile(this.profile);
-      this.voice.speak(
-        outcome.unlockedTrophy ? `Roar-some! ${this.hopCurrentValue}! You won a new dino trophy!` : `Roar-some! ${this.hopCurrentValue}!`
+      const sign = this.problem.operation === 'sub' ? '−' : '+';
+      this.triggerCelebration(
+        '🎉 Roar-some! 🎉',
+        `${this.problem.startValue} ${sign} ${this.problem.deltaValue} = ${this.hopCurrentValue}`,
+        `Woohoo! ... Awesome jumping! ... You landed right on ${this.hopCurrentValue}!`,
+        pos ? pos.x : window.innerWidth * 0.5,
+        pos ? pos.y - 60 : window.innerHeight * 0.4
       );
-      this.hopCelebrateTimer = 1.45;
-      this.renderUI();
       return;
     }
 
-    // Physicalized mistake: never a harsh red X! Dino looks toward target and hints gently.
     this.raptorMood = 'curious';
     const diff = this.problem.targetValue - this.hopCurrentValue;
     const movedWrongWay =
@@ -355,20 +745,18 @@ export class DinoGameApp {
       (this.problem.operation === 'add' && this.hopCurrentValue > this.problem.targetValue) ||
       (this.problem.operation === 'sub' && this.hopCurrentValue < this.problem.targetValue);
 
-    // Count as a gentle miss on overshoot or hopping away from the goal; incremental forward hops stay encouraging
     if (movedWrongWay || overshot) {
       recordMiss(this.profile, 'hop-line', this.problem.month);
       saveProfile(this.profile);
       this.sfx.playGentleNudge();
       this.voice.speak(
         diff > 0
-          ? `Oops! Now on ${this.hopCurrentValue}. Jump ${diff} more!`
-          : `Whoa, past it! Hop back ${Math.abs(diff)}!`
+          ? `Oops! Now on ${this.hopCurrentValue}. ... Jump ${diff} more!`
+          : `Whoa, we jumped past it! ... Hop back ${Math.abs(diff)}!`
       );
       this.fsm.transition('MISMATCH_FEEDBACK');
     } else {
-      // Partial progress hop (e.g., 8 -> 10 on way to 13): encouraging feedback, stays ready for next jump
-      this.voice.speak(`${this.hopCurrentValue}! ${diff} more to ${this.problem.targetValue}!`);
+      this.voice.speak(`${this.hopCurrentValue}! ... ${diff} more to reach ${this.problem.targetValue}!`);
       this.fsm.transition('AWAITING_INPUT');
     }
 
@@ -416,7 +804,7 @@ export class DinoGameApp {
       this.snapBannerTimer = 1.6;
       this.sfx.playSnapTen();
       this.particles.burst(rightX, rightY, 26, ['#ffe066', '#ffb703', '#ffffff'], 280);
-      this.voice.speak('Ten pebbles snapped into a Golden Ten Boulder!');
+      this.voice.speak('Wow! ... Ten little rocks snapped into a golden ten boulder!');
     } else {
       this.sfx.playThud(value >= 10);
     }
@@ -425,7 +813,7 @@ export class DinoGameApp {
     this.seesaw.setMasses(this.problem.targetValue, total);
     this.seesaw.applyDropImpulse('right', value);
     this.seesawStableFrames = 0;
-    this.seesawEvaluateCooldown = 0.55;
+    this.seesawEvaluateCooldown = 0.45;
     this.fsm.transition('SIMULATING_ACTION');
     this.renderUI();
   }
@@ -441,7 +829,7 @@ export class DinoGameApp {
     this.seesaw.applyDropImpulse('left', 3);
     this.sfx.playGentleNudge();
     this.seesawStableFrames = 0;
-    this.seesawEvaluateCooldown = 0.35;
+    this.seesawEvaluateCooldown = 0.3;
     if (this.fsm.getPhase() !== 'CELEBRATE' && this.fsm.getPhase() !== 'NEXT_ROUND') {
       this.fsm.transition('SIMULATING_ACTION');
     }
@@ -455,25 +843,23 @@ export class DinoGameApp {
 
     if (total === target && this.seesaw.isBalanced()) {
       this.fsm.transition('EVALUATING');
-      this.fsm.transition('CELEBRATE');
-      this.sfx.playCelebrate();
       const pivot = this.getSeesawPivot();
-      this.particles.burst(pivot.x, pivot.y - 60, 40, CELEBRATION_PALETTE, 350);
-      recordWin(this.profile, 'volcano-seesaw', this.problem.month);
-      saveProfile(this.profile);
-      this.voice.speak(`Balanced! ${target} equals ${total}! Roar-some!`);
-      this.hopCelebrateTimer = 1.5;
-      this.renderUI();
+      this.triggerCelebration(
+        '🎉 Balanced! 🎉',
+        `${target} = ${total}`,
+        `Hooray! ... Perfectly balanced! ... Both sides make ${target}!`,
+        pivot.x,
+        pivot.y - 60
+      );
       return;
     }
 
     if (total > target) {
-      // Physicalized overshoot: plank tips heavy right; count as miss and nudge
       this.fsm.transition('EVALUATING');
       recordMiss(this.profile, 'volcano-seesaw', this.problem.month);
       saveProfile(this.profile);
       this.sfx.playGentleNudge();
-      this.voice.speak(`Too heavy! ${total} is bigger than ${target}. Take one off!`);
+      this.voice.speak(`Whoa, too heavy! ... ${total} is bigger than ${target}. Take one off!`);
       this.fsm.transition('MISMATCH_FEEDBACK');
       this.renderUI();
     } else if (total < target) {
@@ -515,20 +901,53 @@ export class DinoGameApp {
     this.raptorSquashX += (1 - this.raptorSquashX) * 0.16;
     this.raptorSquashY += (1 - this.raptorSquashY) * 0.16;
 
-    if (this.world === 'hop-line') {
+    // Shared celebration countdown & sparkle bursts
+    if (this.celebrating && this.celebrateTimer > 0) {
+      this.celebrateTimer -= dt;
+      this.celebrateConfettiTick += dt;
+      if (this.celebrateConfettiTick >= 0.45) {
+        this.celebrateConfettiTick = 0;
+        this.particles.burst(
+          w * (0.25 + Math.random() * 0.5),
+          h * (0.25 + Math.random() * 0.25),
+          18,
+          CELEBRATION_PALETTE,
+          280
+        );
+      }
+      if (this.celebrateTimer <= 0) {
+        this.fsm.transition('NEXT_ROUND');
+        if (this.world === 'orange-picnic') {
+          this.picnicRoundIndex += 1;
+          this.startNewRound('orange-picnic');
+        } else if (this.world === 'hop-line' || this.world === 'volcano-seesaw') {
+          this.startNewRound(this.world);
+        }
+      }
+    }
+
+    if (this.world === 'orange-picnic') {
+      if (this.draggedOrangeId === null && !this.celebrating) {
+        this.picnicIdleSec += dt;
+      }
+      for (const o of this.picnicOranges) {
+        if (o.flyArc && o.flyArc.active) {
+          const landed = stepParabolicJump(o.flyArc, dt);
+          o.x = o.flyArc.x;
+          o.y = o.flyArc.y;
+          if (landed) {
+            o.flyArc = null;
+            this.onPicnicOrangeLanded(o);
+          }
+        }
+      }
+    } else if (this.world === 'hop-line') {
       if (this.hopJump && this.hopJump.active) {
         const landed = stepParabolicJump(this.hopJump, dt);
         this.raptorSquashX = this.hopJump.squashX;
         this.raptorSquashY = this.hopJump.squashY;
         if (landed) {
           this.evaluateHopLanding();
-        }
-      }
-      if (this.fsm.getPhase() === 'CELEBRATE' && this.hopCelebrateTimer > 0) {
-        this.hopCelebrateTimer -= dt;
-        if (this.hopCelebrateTimer <= 0) {
-          this.fsm.transition('NEXT_ROUND');
-          this.startNewRound('hop-line');
         }
       }
     } else if (this.world === 'volcano-seesaw') {
@@ -541,19 +960,13 @@ export class DinoGameApp {
           if (this.problem && total === this.problem.targetValue) {
             if (this.seesaw.isBalanced()) {
               this.seesawStableFrames += 1;
-              if (this.seesawStableFrames >= 10) {
+              if (this.seesawStableFrames >= 8) {
                 this.evaluateSeesawState();
               }
             }
           } else {
             this.evaluateSeesawState();
           }
-        }
-      } else if (this.fsm.getPhase() === 'CELEBRATE' && this.hopCelebrateTimer > 0) {
-        this.hopCelebrateTimer -= dt;
-        if (this.hopCelebrateTimer <= 0) {
-          this.fsm.transition('NEXT_ROUND');
-          this.startNewRound('volcano-seesaw');
         }
       }
     } else if (this.world === 'sandbox') {
@@ -569,11 +982,25 @@ export class DinoGameApp {
     const groundY = Math.min(h - 116, h * 0.72);
     const ctx = this.ctx;
 
-    drawSkyAndVolcano(ctx, w, h, this.elapsedSec, groundY, this.world === 'sandbox' && this.sandbox.gravityMode === 'moon');
+    drawSkyAndVolcano(
+      ctx,
+      w,
+      h,
+      this.elapsedSec,
+      groundY,
+      this.world === 'sandbox' && this.sandbox.gravityMode === 'moon'
+    );
 
     if (this.world === 'island-map') {
-      drawRaptor(ctx, w * 0.16, groundY + 4, { scale: 1.05, lookAtX: this.pointerX, lookAtY: this.pointerY });
-      drawTriceratops(ctx, w * 0.84, groundY + 4, true);
+      drawRaptor(ctx, w * 0.14, groundY + 8, {
+        scale: 1.1,
+        lookAtX: this.pointerX,
+        lookAtY: this.pointerY,
+        timeSec: this.elapsedSec,
+      });
+      drawTriceratops(ctx, w * 0.86, groundY + 8, true, this.elapsedSec);
+    } else if (this.world === 'orange-picnic') {
+      this.drawOrangePicnicScene(ctx);
     } else if (this.world === 'hop-line') {
       this.drawHopLineScene(ctx);
     } else if (this.world === 'volcano-seesaw') {
@@ -585,12 +1012,118 @@ export class DinoGameApp {
     drawParticles(ctx, this.particles.particles);
   }
 
+  private drawOrangePicnicScene(ctx: CanvasRenderingContext2D): void {
+    if (!this.problem) return;
+    const layout = this.getPicnicLayout();
+    const { leftCount, bagCount } = this.getPicnicCounts();
+    const target = this.problem.picnicBagTarget ?? 5;
+    const draggingFromLeft =
+      this.draggedOrangeId !== null &&
+      this.picnicOranges.find((o) => o.id === this.draggedOrangeId)?.zone === 'left';
+    const draggingFromBag =
+      this.draggedOrangeId !== null &&
+      this.picnicOranges.find((o) => o.id === this.draggedOrangeId)?.zone === 'bag';
+
+    // Left Woven Picnic Basket
+    drawPicnicBasket(
+      ctx,
+      layout.basket.x,
+      layout.basket.y,
+      layout.basket.w,
+      layout.basket.h,
+      leftCount,
+      draggingFromBag
+    );
+
+    // Right Dino Picnic Bag
+    drawDinoBag(
+      ctx,
+      layout.bag.x,
+      layout.bag.y,
+      layout.bag.w,
+      layout.bag.h,
+      bagCount,
+      target,
+      draggingFromLeft,
+      this.elapsedSec
+    );
+
+    // Faint target orange outlines inside Dino's bag so a 4-year-old visually sees how many fill the bag!
+    for (let i = bagCount; i < target; i++) {
+      const slot = this.getOrangeSlotPosition('bag', i);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(slot.x, slot.y, layout.orangeRadius * 0.82, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    // Friendly Raptor cheering right next to his picnic bag!
+    const heldOrange = this.draggedOrangeId !== null
+      ? this.picnicOranges.find((o) => o.id === this.draggedOrangeId)
+      : null;
+    drawRaptor(ctx, layout.dinoX, layout.dinoY, {
+      scale: window.innerHeight <= 480 ? 0.85 : 1.05,
+      facingLeft: true,
+      mood: this.picnicDinoMood,
+      lookAtX: heldOrange ? heldOrange.x : layout.bag.x + layout.bag.w * 0.5,
+      lookAtY: heldOrange ? heldOrange.y : layout.bag.y + layout.bag.h * 0.5,
+      timeSec: this.elapsedSec,
+    });
+
+    // Soft animated guide arrow if child pauses > 3.5s or scaffold is on
+    const scaffold = this.getCurrentScaffoldLevel();
+    if (!this.celebrating && this.draggedOrangeId === null && (this.picnicIdleSec > 3.5 || scaffold >= 1)) {
+      if (bagCount < target) {
+        const sampleLeft = this.picnicOranges.find((o) => o.zone === 'left' && !o.flyArc?.active);
+        if (sampleLeft) {
+          drawGuidedArrow(
+            ctx,
+            sampleLeft.x,
+            sampleLeft.y - layout.orangeRadius,
+            layout.bag.x + layout.bag.w * 0.5,
+            layout.bag.y + layout.bag.h * 0.45,
+            this.elapsedSec
+          );
+        }
+      } else if (bagCount > target) {
+        const sampleBag = this.picnicOranges.find((o) => o.zone === 'bag' && !o.flyArc?.active);
+        if (sampleBag) {
+          drawGuidedArrow(
+            ctx,
+            sampleBag.x,
+            sampleBag.y - layout.orangeRadius,
+            layout.basket.x + layout.basket.w * 0.5,
+            layout.basket.y + layout.basket.h * 0.45,
+            this.elapsedSec
+          );
+        }
+      }
+    }
+
+    // Draw stationary oranges first, then dragged/flying oranges on top!
+    for (const o of this.picnicOranges) {
+      if (o.id === this.draggedOrangeId || o.flyArc?.active) continue;
+      drawOrange(ctx, o.x, o.y, layout.orangeRadius);
+    }
+    for (const o of this.picnicOranges) {
+      if (o.id !== this.draggedOrangeId && !o.flyArc?.active) continue;
+      drawOrange(ctx, o.x, o.y, layout.orangeRadius, {
+        scale: o.id === this.draggedOrangeId ? 1.25 : 1.12,
+        glowing: true,
+      });
+    }
+  }
+
   private drawHopLineScene(ctx: CanvasRenderingContext2D): void {
     if (!this.problem) return;
     const { numbers, positions } = this.getStoneLayout();
     const scaffold = this.getCurrentScaffoldLevel();
 
-    // Draw dotted guide jump arc when scaffold is active
     const curPos = positions.get(this.hopCurrentValue);
     const targetPos = positions.get(this.problem.targetValue);
     if (scaffold >= 1 && curPos && targetPos && this.hopCurrentValue !== this.problem.targetValue) {
@@ -605,7 +1138,6 @@ export class DinoGameApp {
       ctx.restore();
     }
 
-    // Draw numbered canyon stones (Golden glow on 10, 20, 30)
     for (const num of numbers) {
       const pos = positions.get(num);
       if (!pos) continue;
@@ -613,7 +1145,7 @@ export class DinoGameApp {
       const isTarget = num === this.problem.targetValue;
 
       ctx.save();
-      ctx.fillStyle = isTarget ? '#ff6b35' : isTen ? '#ffb703' : '#e2e8f0';
+      ctx.fillStyle = isTarget ? '#ff6b35' : isTen ? '#ffb703' : '#f1f5f9';
       ctx.strokeStyle = isTarget ? '#ffffff' : isTen ? '#b56500' : '#64748b';
       ctx.lineWidth = isTarget || isTen ? 4 : 2.5;
       ctx.beginPath();
@@ -628,30 +1160,25 @@ export class DinoGameApp {
       ctx.fillText(String(num), pos.x, pos.y + 1);
       ctx.restore();
 
-      // Floating glowing fruit above target stone
       if (isTarget) {
         const bob = Math.sin(this.elapsedSec * 5) * 7;
-        ctx.save();
-        ctx.font = '34px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('🍓', pos.x, pos.y - pos.r - 36 + bob);
-        ctx.restore();
+        drawOrange(ctx, pos.x, pos.y - pos.r - 40 + bob, 18, { glowing: true, shadow: false });
       }
     }
 
-    // Draw Raptor at jump coordinate or current boulder
     if (curPos) {
       const rx = this.hopJump && this.hopJump.active ? this.hopJump.x : curPos.x;
       const ry = this.hopJump && this.hopJump.active ? this.hopJump.y : curPos.y - curPos.r + 4;
       const facingLeft = targetPos ? targetPos.x < rx - 4 : false;
       drawRaptor(ctx, rx, ry, {
-        scale: 0.95,
+        scale: 0.96,
         squashX: this.raptorSquashX,
         squashY: this.raptorSquashY,
         lookAtX: targetPos?.x,
         lookAtY: targetPos ? targetPos.y - 40 : undefined,
         mood: this.raptorMood,
         facingLeft,
+        timeSec: this.elapsedSec,
       });
     }
   }
@@ -661,7 +1188,6 @@ export class DinoGameApp {
     const pivot = this.getSeesawPivot();
     const scaffold = this.getCurrentScaffoldLevel();
 
-    // Fulcrum triangle rock
     ctx.save();
     ctx.fillStyle = '#64748b';
     ctx.strokeStyle = '#334155';
@@ -674,7 +1200,6 @@ export class DinoGameApp {
     ctx.fill();
     ctx.stroke();
 
-    // Rotating plank
     ctx.translate(pivot.x, pivot.y);
     ctx.rotate(this.seesaw.angle);
 
@@ -686,13 +1211,11 @@ export class DinoGameApp {
     ctx.fill();
     ctx.stroke();
 
-    // Left tray: Triceratops + Target Mass Boulder
-    drawTriceratops(ctx, -pivot.halfLen * 0.76, -10, this.seesaw.isBalanced());
+    drawTriceratops(ctx, -pivot.halfLen * 0.76, -10, this.seesaw.isBalanced(), this.elapsedSec);
     drawWeightBoulder(ctx, -pivot.halfLen * 0.36, -38, this.problem.targetValue, scaffold >= 1);
 
-    // Right tray drop target glow
     const trayCenterX = pivot.halfLen * 0.66;
-    ctx.fillStyle = this.draggingWeightValue !== null ? 'rgba(255, 224, 102, 0.55)' : 'rgba(255, 255, 255, 0.28)';
+    ctx.fillStyle = this.draggingWeightValue !== null ? 'rgba(255, 224, 102, 0.55)' : 'rgba(255, 255, 255, 0.3)';
     ctx.strokeStyle = '#ffffff';
     ctx.setLineDash([6, 6]);
     ctx.lineWidth = 3;
@@ -702,7 +1225,6 @@ export class DinoGameApp {
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Draw stacked weights on right side
     this.rightWeights.forEach((wItem, idx) => {
       const col = idx % 4;
       const row = Math.floor(idx / 4);
@@ -711,7 +1233,6 @@ export class DinoGameApp {
       drawWeightBoulder(ctx, wx, wy, wItem.value, scaffold >= 1);
     });
 
-    // Live sum badge floating cleanly above right tray
     const rightSum = sumWeights(this.rightWeights);
     ctx.fillStyle = '#ffffff';
     ctx.strokeStyle = rightSum === this.problem.targetValue ? '#2ec46b' : '#162436';
@@ -728,7 +1249,6 @@ export class DinoGameApp {
 
     ctx.restore();
 
-    // Golden Snap-to-Ten celebration badge
     if (this.snapBannerTimer > 0) {
       ctx.save();
       ctx.fillStyle = '#ffb703';
@@ -750,24 +1270,11 @@ export class DinoGameApp {
   private drawSandboxScene(ctx: CanvasRenderingContext2D): void {
     for (const b of this.sandbox.bodies) {
       if (b.kind === 'raptor') {
-        drawRaptor(ctx, b.x, b.y + b.radius, { scale: 0.72, mood: 'happy' });
+        drawRaptor(ctx, b.x, b.y + b.radius, { scale: 0.72, mood: 'happy', timeSec: this.elapsedSec });
       } else if (b.kind === 'boulder10') {
         drawWeightBoulder(ctx, b.x, b.y, 10, false);
       } else {
-        ctx.save();
-        ctx.fillStyle = b.color;
-        ctx.strokeStyle = '#d97706';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.ellipse(b.x, b.y, b.radius * 0.85, b.radius, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = '#2ec46b';
-        ctx.beginPath();
-        ctx.arc(b.x - 5, b.y - 4, 4, 0, Math.PI * 2);
-        ctx.arc(b.x + 6, b.y + 5, 5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
+        drawOrange(ctx, b.x, b.y, b.radius, { shadow: false });
       }
     }
   }
@@ -775,7 +1282,6 @@ export class DinoGameApp {
   // ==================== ZERO-WORD TODDLER UI LAYER ====================
 
   private renderUI(): void {
-    // Avoid tearing down interactive buttons mid-drag; flush immediately when gesture ends
     if (this.draggingWeightValue !== null) {
       this.pendingRenderUI = true;
       return;
@@ -783,7 +1289,7 @@ export class DinoGameApp {
     this.pendingRenderUI = false;
     this.uiLayer.innerHTML = '';
 
-    // 1. Top Navigation Bar (strictly top-anchored, away from bottom 64px palm dead zone)
+    // 1. Top Navigation Bar (Home, Parent Gate, Repeat Hint, Global Mute, Stars)
     const topBar = document.createElement('div');
     topBar.className = 'top-bar';
 
@@ -816,18 +1322,28 @@ export class DinoGameApp {
     const rightGroup = document.createElement('div');
     rightGroup.className = 'top-group';
 
-    if (this.world === 'hop-line' || this.world === 'volcano-seesaw') {
+    if (this.world === 'orange-picnic' || this.world === 'hop-line' || this.world === 'volcano-seesaw') {
       const voiceBtn = document.createElement('button');
       voiceBtn.className = 'candy-btn nav-voice';
       voiceBtn.dataset.testid = 'nav-voice';
       voiceBtn.dataset.role = 'nav';
       voiceBtn.setAttribute('aria-label', 'Repeat Dino Hint');
-      voiceBtn.textContent = '🔊';
+      voiceBtn.textContent = '💬';
       voiceBtn.addEventListener('click', () => {
         if (this.problem) this.voice.speak(this.problem.makeTenHint, true);
       });
       rightGroup.appendChild(voiceBtn);
     }
+
+    // One-tap Global Mute toggle available on EVERY screen!
+    const muteBtn = document.createElement('button');
+    muteBtn.className = `candy-btn nav-mute ${this.profile.settings.muted ? 'is-muted' : ''}`;
+    muteBtn.dataset.testid = 'nav-mute';
+    muteBtn.dataset.role = 'nav';
+    muteBtn.setAttribute('aria-label', this.profile.settings.muted ? 'Unmute Sound' : 'Mute Sound');
+    muteBtn.textContent = this.profile.settings.muted ? '🔇' : '🔊';
+    muteBtn.addEventListener('click', () => this.toggleMute());
+    rightGroup.appendChild(muteBtn);
 
     const starPill = document.createElement('div');
     starPill.className = 'star-pill';
@@ -842,6 +1358,8 @@ export class DinoGameApp {
     // 2. Active World UI
     if (this.world === 'island-map') {
       this.renderIslandMapUI();
+    } else if (this.world === 'orange-picnic' && this.problem) {
+      this.renderOrangePicnicUI(this.problem);
     } else if (this.world === 'hop-line' && this.problem) {
       this.renderHopLineUI(this.problem);
     } else if (this.world === 'volcano-seesaw' && this.problem) {
@@ -850,7 +1368,20 @@ export class DinoGameApp {
       this.renderSandboxUI();
     }
 
-    // 3. Parent Gate Modal
+    // 3. Big Joyful Celebration Banner when reaching the desired state!
+    if (this.celebrating) {
+      const banner = document.createElement('div');
+      banner.className = 'celebration-banner';
+      banner.dataset.testid = 'celebration-banner';
+      banner.innerHTML = `
+        <div class="celebration-stars">⭐⭐⭐</div>
+        <div class="celebration-title">${this.celebrationTitle}</div>
+        <div class="celebration-sub">${this.celebrationSubtitle}</div>
+      `;
+      this.uiLayer.appendChild(banner);
+    }
+
+    // 4. Parent Gate Modal
     if (this.parentGateOpen) {
       this.renderParentModal();
     }
@@ -868,9 +1399,10 @@ export class DinoGameApp {
     grid.className = 'world-grid';
 
     const cards: Array<{ id: WorldId; cls: string; emoji: string; badge: string }> = [
+      { id: 'orange-picnic', cls: 'picnic', emoji: '🍊', badge: '10 → 5+5' },
       { id: 'hop-line', cls: 'hop', emoji: '🦖', badge: '8 + 5' },
-      { id: 'volcano-seesaw', cls: 'seesaw', emoji: '🌋', badge: '10 = 10' },
-      { id: 'sandbox', cls: 'sandbox', emoji: '🥚', badge: '🌍 🌙' },
+      { id: 'volcano-seesaw', cls: 'seesaw', emoji: '⚖️', badge: '10 = 10' },
+      { id: 'sandbox', cls: 'sandbox', emoji: '🌙', badge: '🌍 🌙' },
     ];
 
     for (const c of cards) {
@@ -894,6 +1426,16 @@ export class DinoGameApp {
     overlay.appendChild(grid);
     overlay.appendChild(shelf);
     this.uiLayer.appendChild(overlay);
+  }
+
+  private renderOrangePicnicUI(p: MathProblem): void {
+    const { leftCount, bagCount } = this.getPicnicCounts();
+    const target = p.picnicBagTarget ?? 5;
+    const pill = document.createElement('div');
+    pill.className = 'equation-pill';
+    pill.dataset.testid = 'equation-pill';
+    pill.innerHTML = `<span>🍊 ${leftCount}</span><span>|</span><span class="highlight-target">🎒 ${bagCount} / ${target}</span>`;
+    this.uiLayer.appendChild(pill);
   }
 
   private renderHopLineUI(p: MathProblem): void {
@@ -925,7 +1467,6 @@ export class DinoGameApp {
       btn.dataset.role = 'action';
       btn.textContent = jumpVal > 0 ? `+${jumpVal}` : `${jumpVal}`;
 
-      // Highlight the best single jump when scaffoldLevel === 2
       if (scaffold >= 2 && diff !== 0) {
         const bestPad = [...p.jumpPads].sort(
           (a, b) => Math.abs(diff - a) - Math.abs(diff - b)
@@ -965,8 +1506,7 @@ export class DinoGameApp {
       btn.textContent = `+${val}`;
 
       if (scaffold >= 2 && remaining > 0) {
-        const bestWeight =
-          remaining >= 10 ? 10 : remaining >= 5 ? 5 : 1;
+        const bestWeight = remaining >= 10 ? 10 : remaining >= 5 ? 5 : 1;
         if (bestWeight === val) {
           btn.classList.add('guided-pulse');
         }
@@ -976,7 +1516,6 @@ export class DinoGameApp {
       dock.appendChild(btn);
     }
 
-    // Undo / remove last weight button
     const undoBtn = document.createElement('button');
     undoBtn.className = 'pad-btn pad-minus';
     undoBtn.dataset.testid = 'weight-undo';
@@ -989,11 +1528,6 @@ export class DinoGameApp {
     this.uiLayer.appendChild(dock);
   }
 
-  /**
-   * Dual-input toddler interaction:
-   * Supports BOTH quick single-tap to place AND magnetic drag-and-drop onto the seesaw tray.
-   * Uses window-level move/up tracking so dragging outside the button or across re-renders never drops.
-   */
   private wireDualInputWeight(btn: HTMLButtonElement, value: number): void {
     btn.addEventListener('pointerdown', (e) => {
       e.preventDefault();
@@ -1036,12 +1570,10 @@ export class DinoGameApp {
         this.pendingRenderUI = false;
 
         if (!dragged) {
-          // Quick tap-to-place
           this.addSeesawWeight(value);
           return;
         }
 
-        // Magnetic drop onto right half of screen / seesaw tray
         const tray = this.getSeesawRightTrayRect();
         const nearTray =
           ev.clientX >= tray.x - 90 &&
@@ -1066,7 +1598,7 @@ export class DinoGameApp {
     dock.className = 'action-dock';
 
     const tools: Array<{ kind: SandboxBodyKind; label: string; cls: string }> = [
-      { kind: 'egg', label: '🥚', cls: 'pad-plus-small' },
+      { kind: 'egg', label: '🍊', cls: 'pad-plus-small' },
       { kind: 'boulder10', label: '10', cls: 'pad-plus-ten' },
       { kind: 'raptor', label: '🦖', cls: 'pad-plus-five' },
     ];
@@ -1097,7 +1629,7 @@ export class DinoGameApp {
     gravBtn.addEventListener('click', () => {
       const mode = this.sandbox.toggleGravity();
       this.sfx.playSnapTen();
-      this.voice.speak(mode === 'moon' ? 'Moon gravity! Floaty dinos!' : 'Earth gravity!');
+      this.voice.speak(mode === 'moon' ? 'Moon gravity! ... Floaty dinos!' : 'Earth gravity!');
       this.renderUI();
     });
     dock.appendChild(gravBtn);
@@ -1178,7 +1710,7 @@ export class DinoGameApp {
       b.addEventListener('click', () => {
         this.profile.settings.activeMonth = m;
         saveProfile(this.profile);
-        if (this.world === 'hop-line' || this.world === 'volcano-seesaw') {
+        if (this.world === 'orange-picnic' || this.world === 'hop-line' || this.world === 'volcano-seesaw') {
           this.startNewRound(this.world);
         } else {
           this.renderUI();
@@ -1203,19 +1735,26 @@ export class DinoGameApp {
       modal.appendChild(row);
     };
 
-    addToggle('Baby Dino Voice Guide', 'toggle-voice', this.profile.settings.voiceEnabled, (v) => {
+    addToggle('Mute All Audio (Voice & SFX)', 'toggle-mute', this.profile.settings.muted, (v) => {
+      this.profile.settings.muted = v;
+      this.syncAudioSettings();
+      saveProfile(this.profile);
+      this.renderUI();
+    });
+
+    addToggle('Storyteller Voice Guide', 'toggle-voice', this.profile.settings.voiceEnabled, (v) => {
       this.profile.settings.voiceEnabled = v;
-      this.voice.enabled = v;
+      this.syncAudioSettings();
       saveProfile(this.profile);
     });
 
     addToggle('Pentatonic Sound FX', 'toggle-sfx', this.profile.settings.sfxEnabled, (v) => {
       this.profile.settings.sfxEnabled = v;
-      this.sfx.enabled = v;
+      this.syncAudioSettings();
       saveProfile(this.profile);
     });
 
-    addToggle('Always Show Visual Scaffolds (Arcs & Ten-Dots)', 'toggle-scaffold', this.profile.settings.alwaysScaffold, (v) => {
+    addToggle('Always Show Visual Scaffolds (Guide Arrows & Arcs)', 'toggle-scaffold', this.profile.settings.alwaysScaffold, (v) => {
       this.profile.settings.alwaysScaffold = v;
       saveProfile(this.profile);
       this.renderUI();
@@ -1240,6 +1779,7 @@ export class DinoGameApp {
     resetBtn.textContent = 'Reset Progress';
     resetBtn.addEventListener('click', () => {
       this.profile = clearProfile();
+      this.syncAudioSettings();
       this.renderUI();
     });
 
@@ -1261,10 +1801,6 @@ export class DinoGameApp {
     this.uiLayer.appendChild(backdrop);
   }
 
-  /**
-   * Built-in visual self-test runner (?autotest=1 or Parent Gate) that visibly exercises
-   * Hop-Line Canyon, Volcano Seesaw (including Snap-to-Ten), and Sandbox gravity live on screen.
-   */
   async runVisualSelfTest(): Promise<SelfTestStepResult[]> {
     const results: SelfTestStepResult[] = [];
     const wait = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
@@ -1283,35 +1819,51 @@ export class DinoGameApp {
       }
     };
 
-    // 1. Test Hop-Line Canyon
+    // 1. Test Orange Picnic (10 -> 5 & 5)
     this.rng = createPRNG(101);
     this.profile.settings.activeMonth = 1;
+    this.openWorld('orange-picnic');
+    await wait(200);
+    for (let i = 0; i < 5; i++) {
+      const o = this.picnicOranges.find((item) => item.zone === 'left' && !item.targetZone);
+      if (o) {
+        const slot = this.getOrangeSlotPosition('bag', i);
+        o.targetZone = 'bag';
+        o.flyArc = createParabolicJump(o.x, o.y, slot.x, slot.y, 0.2, 1200);
+        this.fsm.transition('SIMULATING_ACTION');
+        await wait(240);
+      }
+    }
+    const counts = this.getPicnicCounts();
+    results.push({
+      name: 'Orange Picnic (10 → 5 & 5)',
+      passed: counts.leftCount === 5 && counts.bagCount === 5 && this.celebrating,
+      detail: `Basket=${counts.leftCount}, Bag=${counts.bagCount}`,
+    });
+    updateBanner();
+
+    // 2. Test Hop-Line Canyon
     this.openWorld('hop-line');
-    await wait(250);
+    await wait(200);
     const hopProb = this.problem!;
-    const diff = hopProb.targetValue - this.hopCurrentValue;
-    this.performHopDelta(diff);
+    this.performHopDelta(hopProb.targetValue - this.hopCurrentValue);
     await wait(700);
     results.push({
       name: 'Hop-Line Parabolic Solve',
-      passed: this.hopCurrentValue === hopProb.targetValue,
+      passed: this.hopCurrentValue === hopProb.targetValue && this.celebrating,
       detail: `Landed on ${this.hopCurrentValue}/${hopProb.targetValue}`,
     });
     updateBanner();
 
-    // 2. Test Volcano Seesaw + Snap-to-Ten fusion
+    // 3. Test Volcano Seesaw + Snap-to-Ten
     this.rng = createPRNG(202);
     this.openWorld('volcano-seesaw');
-    await wait(250);
+    await wait(200);
     const seesawProb = this.problem!;
     const beforeSnaps = this.snapToTenCount;
-    for (let i = 0; i < 10; i++) {
-      this.addSeesawWeight(1);
-    }
+    for (let i = 0; i < 10; i++) this.addSeesawWeight(1);
     const rem = seesawProb.targetValue - sumWeights(this.rightWeights);
-    for (let i = 0; i < rem; i++) {
-      this.addSeesawWeight(1);
-    }
+    for (let i = 0; i < rem; i++) this.addSeesawWeight(1);
     await wait(900);
     results.push({
       name: 'Snap-to-Ten Fusion',
@@ -1325,9 +1877,9 @@ export class DinoGameApp {
     });
     updateBanner();
 
-    // 3. Test Sandbox Gravity Toggle
+    // 4. Test Sandbox Moon Gravity
     this.openWorld('sandbox');
-    await wait(200);
+    await wait(150);
     const mode = this.sandbox.toggleGravity();
     results.push({
       name: 'Sandbox Moon Gravity',
@@ -1364,10 +1916,14 @@ export class DinoGameApp {
       world: this.world,
       phase: this.fsm.getPhase(),
       month: this.profile.settings.activeMonth,
+      muted: this.profile.settings.muted,
+      celebrating: this.celebrating,
+      celebrationTitle: this.celebrationTitle,
       scaffoldLevel: this.getCurrentScaffoldLevel(),
       stars: this.profile.stars,
       trophiesCount: this.profile.trophies.length,
       problem: this.problem,
+      picnic: this.getPicnicTelemetry(),
       hopCurrentValue: this.hopCurrentValue,
       seesawLeftMass: this.seesaw.leftMass,
       seesawRightMass: this.seesaw.rightMass,
@@ -1391,7 +1947,7 @@ export class DinoGameApp {
       setMonth: (month: MonthId) => {
         this.profile.settings.activeMonth = month;
         saveProfile(this.profile);
-        if (this.world === 'hop-line' || this.world === 'volcano-seesaw') {
+        if (this.world === 'orange-picnic' || this.world === 'hop-line' || this.world === 'volcano-seesaw') {
           this.startNewRound(this.world);
         } else {
           this.renderUI();
@@ -1405,6 +1961,7 @@ export class DinoGameApp {
       runVisualSelfTest: () => this.runVisualSelfTest(),
       resetProfile: () => {
         this.profile = clearProfile();
+        this.syncAudioSettings();
         this.renderUI();
       },
     };
